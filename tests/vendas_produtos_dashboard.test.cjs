@@ -463,8 +463,12 @@ test('Gestão de Usuários: Tela de geração de acessos, rotas e migration 004'
 
   const usuariosContent = fs.readFileSync(usuariosPagePath, 'utf8');
   assert.ok(usuariosContent.includes('gerarSenhaSegura'), 'Deve incluir gerador de senha segura');
-  assert.ok(usuariosContent.includes('persistSession: false'), 'Deve usar cliente isolado para não desconectar o admin');
+  assert.ok(usuariosContent.includes('admin_criar_usuario'), 'Deve criar usuários via RPC segura sem limite de e-mail');
   assert.ok(usuariosContent.includes('handleGerarUsuario'), 'Deve conter função de criação de usuário');
+
+  const migration004Content = fs.readFileSync(migration004Path, 'utf8');
+  assert.ok(migration004Content.includes('admin_criar_usuario'), 'Migration 004 deve criar a RPC admin_criar_usuario');
+  assert.ok(migration004Content.includes('admin_alterar_senha_usuario'), 'Migration 004 deve criar a RPC admin_alterar_senha_usuario');
 
   const appContent = fs.readFileSync(appPath, 'utf8');
   assert.ok(appContent.includes('/usuarios'), 'App.tsx deve registrar a rota /usuarios');

@@ -1,9 +1,8 @@
 import { useState, useEffect, useCallback, useMemo } from 'react'
-import { createClient } from '@supabase/supabase-js'
 import {
   UserPlus, ShieldCheck, Users, Search, RefreshCw, KeyRound,
   Copy, Check, Eye, EyeOff, Sparkles, UserCheck, UserX, Edit2,
-  AlertTriangle, Mail, Lock, User
+  AlertTriangle, Mail, Lock, User, ExternalLink
 } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
 import { useAuthStore } from '@/store/authStore'
@@ -45,7 +44,9 @@ const ROLE_CONFIG: Record<
   },
 }
 
-const SQL_MIGRATION_004 = `CREATE OR REPLACE FUNCTION public.is_admin()
+const SQL_MIGRATION_004 = `CREATE EXTENSION IF NOT EXISTS "pgcrypto";
+
+CREATE OR REPLACE FUNCTION public.is_admin()
 RETURNS BOOLEAN LANGUAGE sql SECURITY DEFINER SET search_path = public STABLE AS $$
   SELECT EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role = 'ADMIN' AND ativo = true);
 $$;
@@ -54,6 +55,8 @@ DROP POLICY IF EXISTS "profiles: usuário lê próprio perfil" ON public.profile
 DROP POLICY IF EXISTS "profiles: admin lê todos" ON public.profiles;
 DROP POLICY IF EXISTS "profiles: usuário atualiza próprio perfil" ON public.profiles;
 DROP POLICY IF EXISTS "profiles: admin gerencia todos" ON public.profiles;
+DROP POLICY IF EXISTS "profiles: autenticados leem proprio perfil" ON public.profiles;
+DROP POLICY IF EXISTS "profiles: usuario atualiza proprio perfil" ON public.profiles;
 
 CREATE POLICY "profiles: autenticados leem proprio perfil" ON public.profiles
   FOR SELECT TO authenticated USING (auth.uid() = id OR public.is_admin());
@@ -62,15 +65,65 @@ CREATE POLICY "profiles: usuario atualiza proprio perfil" ON public.profiles
 CREATE POLICY "profiles: admin gerencia todos" ON public.profiles
   FOR ALL TO authenticated USING (public.is_admin()) WITH CHECK (public.is_admin());
 
-CREATE OR REPLACE FUNCTION public.admin_confirmar_email_usuario(p_user_id UUID)
-RETURNS BOOLEAN LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, auth AS $$
+CREATE OR REPLACE FUNCTION public.admin_criar_usuario(
+  p_nome TEXT, p_email TEXT, p_senha TEXT, p_role user_role DEFAULT 'OPERADOR'
+)
+RETURNS UUID LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, auth, extensions AS $$
+DECLARE
+  v_email TEXT := lower(trim(p_email));
+  v_nome TEXT := trim(p_nome);
+  v_user_id UUID := gen_random_uuid();
+  v_pass_hash TEXT;
 BEGIN
-  IF NOT public.is_admin() THEN RAISE EXCEPTION 'Apenas administradores podem confirmar usuários.'; END IF;
-  UPDATE auth.users SET email_confirmed_at = COALESCE(email_confirmed_at, now()), updated_at = now() WHERE id = p_user_id;
+  IF NOT public.is_admin() THEN RAISE EXCEPTION 'Apenas administradores podem gerar novos usuários.'; END IF;
+  IF length(v_nome) < 2 THEN RAISE EXCEPTION 'Informe o nome completo do usuário.'; END IF;
+  IF v_email = '' OR position('@' IN v_email) = 0 THEN RAISE EXCEPTION 'Informe um e-mail válido.'; END IF;
+  IF length(p_senha) < 6 THEN RAISE EXCEPTION 'A senha deve conter no mínimo 6 caracteres.'; END IF;
+  IF EXISTS (SELECT 1 FROM auth.users WHERE lower(email) = v_email) THEN RAISE EXCEPTION 'Este e-mail já está cadastrado no sistema.'; END IF;
+
+  v_pass_hash := crypt(p_senha, gen_salt('bf'));
+
+  INSERT INTO auth.users (
+    instance_id, id, aud, role, email, encrypted_password, email_confirmed_at,
+    raw_app_meta_data, raw_user_meta_data, created_at, updated_at,
+    confirmation_token, email_change, email_change_token_new, recovery_token
+  ) VALUES (
+    '00000000-0000-0000-0000-000000000000', v_user_id, 'authenticated', 'authenticated',
+    v_email, v_pass_hash, now(),
+    '{"provider":"email","providers":["email"]}'::jsonb,
+    jsonb_build_object('nome', v_nome, 'role', p_role::text, 'email_verified', true),
+    now(), now(), '', '', '', ''
+  );
+
+  INSERT INTO auth.identities (
+    id, user_id, provider_id, identity_data, provider, last_sign_in_at, created_at, updated_at
+  ) VALUES (
+    gen_random_uuid(), v_user_id, v_user_id::text,
+    jsonb_build_object('sub', v_user_id::text, 'email', v_email, 'email_verified', true, 'phone_verified', false),
+    'email', now(), now(), now()
+  );
+
+  INSERT INTO public.profiles (id, email, nome, role, ativo)
+  VALUES (v_user_id, v_email, v_nome, p_role, true)
+  ON CONFLICT (id) DO UPDATE SET nome = EXCLUDED.nome, role = EXCLUDED.role, ativo = true, updated_at = now();
+
+  RETURN v_user_id;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.admin_criar_usuario(TEXT, TEXT, TEXT, user_role) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.admin_criar_usuario(TEXT, TEXT, TEXT, user_role) TO authenticated;
+
+CREATE OR REPLACE FUNCTION public.admin_alterar_senha_usuario(p_user_id UUID, p_nova_senha TEXT)
+RETURNS BOOLEAN LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, auth, extensions AS $$
+BEGIN
+  IF NOT public.is_admin() THEN RAISE EXCEPTION 'Apenas administradores podem alterar senhas.'; END IF;
+  IF length(p_nova_senha) < 6 THEN RAISE EXCEPTION 'A nova senha deve conter no mínimo 6 caracteres.'; END IF;
+  UPDATE auth.users SET encrypted_password = crypt(p_nova_senha, gen_salt('bf')), email_confirmed_at = COALESCE(email_confirmed_at, now()), updated_at = now() WHERE id = p_user_id;
   RETURN FOUND;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION public.admin_confirmar_email_usuario(UUID) TO authenticated;`
+REVOKE ALL ON FUNCTION public.admin_alterar_senha_usuario(UUID, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.admin_alterar_senha_usuario(UUID, TEXT) TO authenticated;`
 
 export function gerarSenhaSegura(tamanho = 10): string {
   const maiusculas = 'ABCDEFGHJKLMNPQRSTUVWXYZ'
@@ -90,7 +143,6 @@ export function gerarSenhaSegura(tamanho = 10): string {
     obrig.push(todos[Math.floor(Math.random() * todos.length)])
   }
 
-  // Embaralha os caracteres
   for (let i = obrig.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1))
     ;[obrig[i], obrig[j]] = [obrig[j], obrig[i]]
@@ -104,7 +156,6 @@ interface CredenciaisGeradas {
   email: string
   senha: string
   role: UserRole
-  confirmadoAutomaticamente: boolean
 }
 
 export default function UsuariosPage() {
@@ -113,7 +164,7 @@ export default function UsuariosPage() {
 
   const [usuarios, setUsuarios] = useState<Profile[]>([])
   const [loading, setLoading] = useState(true)
-  const [rlsRecursivaAviso, setRlsRecursivaAviso] = useState(false)
+  const [precisaAtivarSql, setPrecisaAtivarSql] = useState(false)
 
   // Filtros
   const [busca, setBusca] = useState('')
@@ -135,11 +186,18 @@ export default function UsuariosPage() {
   const [editNome, setEditNome] = useState('')
   const [editRole, setEditRole] = useState<UserRole>('OPERADOR')
   const [editAtivo, setEditAtivo] = useState(true)
+  const [editNovaSenha, setEditNovaSenha] = useState('')
   const [salvandoEdicao, setSalvandoEdicao] = useState(false)
+
+  // URL do SQL Editor do projeto Supabase atual
+  const supabaseSqlEditorUrl = useMemo(() => {
+    const url = import.meta.env.VITE_SUPABASE_URL || ''
+    const match = url.match(/https:\/\/([^.]+)\.supabase\.co/)
+    return match ? `https://supabase.com/dashboard/project/${match[1]}/sql/new` : 'https://supabase.com/dashboard'
+  }, [])
 
   const fetchUsuarios = useCallback(async () => {
     setLoading(true)
-    setRlsRecursivaAviso(false)
     try {
       const { data, error } = await supabase
         .from('profiles')
@@ -148,8 +206,7 @@ export default function UsuariosPage() {
 
       if (error) {
         if (error.message.toLowerCase().includes('infinite recursion')) {
-          setRlsRecursivaAviso(true)
-          // Fallback visual com o próprio usuário autenticado para a tela permanecer útil
+          setPrecisaAtivarSql(true)
           if (currentUser) {
             setUsuarios([
               {
@@ -177,18 +234,19 @@ export default function UsuariosPage() {
           })
         }
       } else {
+        setPrecisaAtivarSql(false)
         setUsuarios((data as Profile[]) || [])
       }
     } finally {
       setLoading(false)
     }
-  }, [toast, currentUser, currentProfile])
+  }, [toast, currentUser?.id])
 
   useEffect(() => {
     fetchUsuarios()
   }, [fetchUsuarios])
 
-  // Gerar novo usuário usando cliente isolado (não derruba a sessão do admin logado)
+  // Gera usuário direto via RPC segura no PostgreSQL (zero limite de e-mail 429 e login imediato!)
   const handleGerarUsuario = async (e: React.FormEvent) => {
     e.preventDefault()
 
@@ -210,86 +268,56 @@ export default function UsuariosPage() {
 
     setGerando(true)
     try {
-      const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || ''
-      const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || ''
-
-      // Cliente isolado para signUp sem substituir a sessão atual do administrador
-      const isolatedClient = createClient(supabaseUrl, supabaseAnonKey, {
-        auth: {
-          persistSession: false,
-          autoRefreshToken: false,
-          detectSessionInUrl: false,
-          storageKey: 'cla-maker-temp-signup',
-        },
+      const { error: rpcError } = await supabase.rpc('admin_criar_usuario', {
+        p_nome: nomeLimpo,
+        p_email: emailLimpo,
+        p_senha: senha,
+        p_role: role,
       })
 
-      const { data: signUpData, error: signUpError } = await isolatedClient.auth.signUp({
-        email: emailLimpo,
-        password: senha,
-        options: {
-          data: {
-            nome: nomeLimpo,
-            role,
-          },
-        },
-      })
-
-      if (signUpError) {
-        throw new Error(signUpError.message)
-      }
-
-      const newUserId = signUpData.user?.id
-      if (!newUserId) {
-        throw new Error('Não foi possível confirmar a criação do usuário.')
-      }
-
-      // Tenta confirmar o e-mail imediatamente via RPC (se a migration 004 estiver aplicada)
-      let confirmadoAutomaticamente = !!signUpData.session
-      if (!confirmadoAutomaticamente) {
-        const { error: rpcError } = await supabase.rpc('admin_confirmar_email_usuario', {
-          p_user_id: newUserId,
-        })
-        if (!rpcError) {
-          confirmadoAutomaticamente = true
+      if (rpcError) {
+        const msgLower = rpcError.message.toLowerCase()
+        if (
+          rpcError.code === 'PGRST202' ||
+          msgLower.includes('could not find the function') ||
+          msgLower.includes('infinite recursion')
+        ) {
+          setPrecisaAtivarSql(true)
+          toast({
+            variant: 'destructive',
+            title: 'Ativação SQL pendente no Supabase',
+            description:
+              'Clique em "Copiar SQL de Ativação" no topo desta página e execute uma única vez no SQL Editor do Supabase para liberar a criação ilimitada de usuários.',
+          })
+          return
         }
+        throw new Error(rpcError.message)
       }
 
-      const novasCreds: CredenciaisGeradas = {
+      setCredenciaisRecentes({
         nome: nomeLimpo,
         email: emailLimpo,
         senha,
         role,
-        confirmadoAutomaticamente,
-      }
-      setCredenciaisRecentes(novasCreds)
+      })
       setCopiadoCreds(false)
 
       toast({
-        title: 'Usuário gerado com sucesso! 🎉',
-        description: confirmadoAutomaticamente
-          ? `${nomeLimpo} já pode acessar o sistema imediatamente.`
-          : `${nomeLimpo} criado! Um link de confirmação foi enviado para ${emailLimpo}.`,
+        title: 'Usuário gerado e liberado! 🎉',
+        description: `${nomeLimpo} já pode fazer login imediatamente com o e-mail e senha criados.`,
       })
 
-      // Limpa o formulário para o próximo cadastro
       setNome('')
       setEmail('')
       setSenha(gerarSenhaSegura(10))
       setRole('OPERADOR')
 
-      // Atualiza listagem
       await fetchUsuarios()
     } catch (err: any) {
-      let msg = err.message || 'Falha ao gerar usuário.'
-      if (msg.toLowerCase().includes('already registered')) {
-        msg = 'Este e-mail já está cadastrado no sistema.'
-      } else if (msg.toLowerCase().includes('invalid')) {
-        msg = 'Endereço de e-mail rejeitado pelo servidor de autenticação. Utilize um e-mail real válido (ex: @gmail.com, @outlook.com ou domínio válido).'
-      }
       toast({
         variant: 'destructive',
         title: 'Erro ao gerar usuário',
-        description: msg,
+        description: err.message || 'Não foi possível criar o usuário.',
       })
     } finally {
       setGerando(false)
@@ -318,9 +346,9 @@ export default function UsuariosPage() {
     setCopiadoSql(true)
     toast({
       title: 'SQL copiado! 📋',
-      description: 'Cole e execute no SQL Editor do seu painel Supabase.',
+      description: 'Cole no SQL Editor do Supabase e clique em RUN. Depois clique em Atualizar Lista.',
     })
-    setTimeout(() => setCopiadoSql(false), 3000)
+    setTimeout(() => setCopiadoSql(false), 4000)
   }
 
   const abrirEdicao = (u: Profile) => {
@@ -328,6 +356,7 @@ export default function UsuariosPage() {
     setEditNome(u.nome)
     setEditRole(u.role)
     setEditAtivo(u.ativo)
+    setEditNovaSenha('')
   }
 
   const handleSalvarEdicao = async (e: React.FormEvent) => {
@@ -346,9 +375,22 @@ export default function UsuariosPage() {
 
       if (error) throw error
 
+      if (editNovaSenha.trim()) {
+        if (editNovaSenha.trim().length < 6) {
+          throw new Error('A nova senha deve ter no mínimo 6 caracteres.')
+        }
+        const { error: passErr } = await supabase.rpc('admin_alterar_senha_usuario', {
+          p_user_id: editandoUsuario.id,
+          p_nova_senha: editNovaSenha.trim(),
+        })
+        if (passErr) throw passErr
+      }
+
       toast({
         title: 'Usuário atualizado!',
-        description: `Permissões de ${editNome.trim()} salvas com sucesso.`,
+        description: editNovaSenha.trim()
+          ? `Dados e nova senha de ${editNome.trim()} salvos com sucesso.`
+          : `Permissões de ${editNome.trim()} salvas com sucesso.`,
       })
       setEditandoUsuario(null)
       fetchUsuarios()
@@ -435,31 +477,40 @@ export default function UsuariosPage() {
         </Button>
       </div>
 
-      {/* Aviso de SQL pendente (somente se a RLS recursiva da migration 001 ainda estiver ativa) */}
-      {rlsRecursivaAviso && (
-        <div className="p-4 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 flex flex-col md:flex-row md:items-center justify-between gap-4">
+      {/* Aviso de SQL pendente (exibe botão copiar + link direto para o SQL Editor do Supabase) */}
+      {precisaAtivarSql && (
+        <div className="p-4 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/30 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-start gap-3">
             <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
             <div className="text-xs space-y-1">
               <p className="font-bold text-amber-900 dark:text-amber-200">
-                Ative a listagem completa e confirmação automática de usuários no Supabase
+                Passo único obrigatório: ativar criação ilimitada de usuários no Supabase
               </p>
               <p className="text-amber-800 dark:text-amber-300">
-                A política RLS inicial da tabela <code>profiles</code> precisa da migration{' '}
-                <code>004_gestao_usuarios.sql</code> para listar todos os usuários e liberar o login imediato sem confirmação por e-mail.
+                1) Clique em <strong>Copiar SQL de Ativação</strong> → 2) Abra o <strong>SQL Editor do Supabase</strong>, cole e clique em <strong>RUN</strong> → 3) Clique em <strong>Atualizar Lista</strong>. Isso resolve a recursão da tabela <code>profiles</code> e elimina o limite de e-mails (erro 429).
               </p>
             </div>
           </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={handleCopiarSql}
-            className="shrink-0 border-amber-400 text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/50 text-xs font-semibold gap-1.5"
-          >
-            {copiadoSql ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-            {copiadoSql ? 'SQL Copiado!' : 'Copiar SQL de Ativação'}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <Button
+              type="button"
+              size="sm"
+              onClick={handleCopiarSql}
+              className="bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold gap-1.5"
+            >
+              {copiadoSql ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              {copiadoSql ? 'SQL Copiado!' : 'Copiar SQL de Ativação'}
+            </Button>
+            <a
+              href={supabaseSqlEditorUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md border border-amber-400 bg-background text-xs font-semibold text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/40 transition-colors"
+            >
+              Abrir SQL Editor
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          </div>
         </div>
       )}
 
@@ -520,7 +571,7 @@ export default function UsuariosPage() {
               Gerar Novo Usuário
             </CardTitle>
             <p className="text-xs text-muted-foreground">
-              Crie um novo acesso sem desconectar sua conta de administrador.
+              Criação instantânea sem limite de e-mails e sem desconectar sua sessão.
             </p>
           </CardHeader>
 
@@ -556,7 +607,7 @@ export default function UsuariosPage() {
                     type="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="Ex: colaborador@gmail.com"
+                    placeholder="Ex: maria@clamakerlab.com.br"
                     className="pl-9"
                     required
                   />
@@ -641,7 +692,7 @@ export default function UsuariosPage() {
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
                     <Check className="w-4 h-4" />
-                    Acesso Gerado com Sucesso!
+                    Acesso Gerado e Liberado!
                   </span>
                   <span className={cn('text-[10px] font-bold px-2 py-0.5 rounded-full', ROLE_CONFIG[credenciaisRecentes.role].badgeClass)}>
                     {ROLE_CONFIG[credenciaisRecentes.role].label}
@@ -662,12 +713,6 @@ export default function UsuariosPage() {
                     <strong className="text-orange-600 dark:text-orange-400">{credenciaisRecentes.senha}</strong>
                   </p>
                 </div>
-
-                {!credenciaisRecentes.confirmadoAutomaticamente && (
-                  <p className="text-[11px] text-amber-700 dark:text-amber-300">
-                    Obs.: O usuário precisa clicar no link de confirmação enviado ao e-mail antes do primeiro login.
-                  </p>
-                )}
 
                 <Button
                   type="button"
@@ -806,9 +851,9 @@ export default function UsuariosPage() {
                               variant="outline"
                               size="sm"
                               onClick={() => abrirEdicao(u)}
-                              disabled={rlsRecursivaAviso}
+                              disabled={precisaAtivarSql}
                               className="h-7 text-xs px-2"
-                              title="Editar nome e perfil"
+                              title="Editar nome, perfil ou redefinir senha"
                             >
                               <Edit2 className="w-3.5 h-3.5 mr-1" />
                               Editar
@@ -818,7 +863,7 @@ export default function UsuariosPage() {
                                 variant="ghost"
                                 size="sm"
                                 onClick={() => handleToggleAtivo(u)}
-                                disabled={rlsRecursivaAviso}
+                                disabled={precisaAtivarSql}
                                 className={cn(
                                   'h-7 text-xs px-2',
                                   u.ativo
@@ -883,6 +928,27 @@ export default function UsuariosPage() {
                     </option>
                   ))}
                 </select>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <Label className="text-xs font-semibold">Redefinir Senha (opcional)</Label>
+                  <button
+                    type="button"
+                    onClick={() => setEditNovaSenha(gerarSenhaSegura(10))}
+                    className="text-[11px] font-semibold text-orange-600 dark:text-orange-400 hover:underline flex items-center gap-1"
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    Gerar nova senha
+                  </button>
+                </div>
+                <Input
+                  type="text"
+                  value={editNovaSenha}
+                  onChange={(e) => setEditNovaSenha(e.target.value)}
+                  placeholder="Deixe em branco para manter a senha atual"
+                  className="font-mono text-xs"
+                />
               </div>
 
               <div className="flex items-center gap-2 pt-1">
