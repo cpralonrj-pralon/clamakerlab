@@ -15,6 +15,7 @@ import ProdutosPage from '@/pages/produtos/ProdutosPage'
 import PrecificacaoPage from '@/pages/precificacao/PrecificacaoPage'
 import ClientesPage from '@/pages/clientes/ClientesPage'
 import FilamentosPage from '@/pages/filamentos/FilamentosPage'
+import UsuariosPage from '@/pages/usuarios/UsuariosPage'
 import FornecedoresPage from '@/pages/fornecedores/FornecedoresPage'
 import MateriaisPage from '@/pages/materiais/MateriaisPage'
 import ImpressorasPage from '@/pages/impressoras/ImpressorasPage'
@@ -114,16 +115,9 @@ function AppRoutes() {
                 />
               }
             />
-            <Route
-              path="/configuracoes"
-              element={
-                <PlaceholderPage
-                  title="Configurações"
-                  description="Usuários, permissões e configurações do sistema"
-                  fase="Configurações"
-                />
-              }
-            />
+            {/* Gestão de Usuários e Acessos */}
+            <Route path="/usuarios" element={<UsuariosPage />} />
+            <Route path="/configuracoes" element={<UsuariosPage />} />
 
             {/* 404 interno */}
             <Route path="*" element={<Navigate to="/dashboard" replace />} />

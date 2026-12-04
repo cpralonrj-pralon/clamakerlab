@@ -4,15 +4,12 @@ import {
   ShoppingCart,
   Tag,
   Users,
-  Package,
-  Printer,
-  Truck,
   ChevronRight,
   X,
-  Layers,
   Calculator,
   BarChart3,
   Disc,
+  ShieldCheck,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
@@ -64,6 +61,15 @@ const makerNavItems: NavItem[] = [
     icon: Disc,
     to: '/filamentos',
     badge: 'Maker 3D',
+  },
+]
+
+const sistemaNavItems: NavItem[] = [
+  {
+    label: 'Usuários & Acessos',
+    icon: ShieldCheck,
+    to: '/usuarios',
+    badge: 'Admin',
   },
 ]
 
@@ -177,6 +183,14 @@ export function Sidebar({ open, onClose }: SidebarProps) {
               Estoque & Materiais 3D
             </p>
             {renderNavGroup(makerNavItems)}
+          </div>
+
+          {/* Seção Sistema */}
+          <div className="pt-2 border-t border-sidebar-border/50">
+            <p className="px-3 text-[11px] font-semibold uppercase tracking-wider text-sidebar-foreground/40 mb-2">
+              Sistema & Segurança
+            </p>
+            {renderNavGroup(sistemaNavItems)}
           </div>
         </nav>
 

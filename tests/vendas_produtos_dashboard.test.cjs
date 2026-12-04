@@ -451,3 +451,24 @@ test('Estoque de Filamentos 3D: Controle de gramas, carretéis e consumo de impr
   assert.ok(!sidebarContent.includes('/impressoras'), 'Sidebar não deve mais exibir o menu Impressoras');
   assert.ok(!sidebarContent.includes('/fornecedores'), 'Sidebar não deve mais exibir o menu Fornecedores');
 });
+
+test('Gestão de Usuários: Tela de geração de acessos, rotas e migration 004', () => {
+  const usuariosPagePath = path.join(__dirname, '..', 'src', 'pages', 'usuarios', 'UsuariosPage.tsx');
+  const migration004Path = path.join(__dirname, '..', 'supabase', 'migrations', '004_gestao_usuarios.sql');
+  const appPath = path.join(__dirname, '..', 'src', 'App.tsx');
+  const sidebarPath = path.join(__dirname, '..', 'src', 'components', 'layout', 'Sidebar.tsx');
+
+  assert.ok(fs.existsSync(usuariosPagePath), 'UsuariosPage.tsx deve existir');
+  assert.ok(fs.existsSync(migration004Path), '004_gestao_usuarios.sql deve existir');
+
+  const usuariosContent = fs.readFileSync(usuariosPagePath, 'utf8');
+  assert.ok(usuariosContent.includes('gerarSenhaSegura'), 'Deve incluir gerador de senha segura');
+  assert.ok(usuariosContent.includes('persistSession: false'), 'Deve usar cliente isolado para não desconectar o admin');
+  assert.ok(usuariosContent.includes('handleGerarUsuario'), 'Deve conter função de criação de usuário');
+
+  const appContent = fs.readFileSync(appPath, 'utf8');
+  assert.ok(appContent.includes('/usuarios'), 'App.tsx deve registrar a rota /usuarios');
+
+  const sidebarContent = fs.readFileSync(sidebarPath, 'utf8');
+  assert.ok(sidebarContent.includes('/usuarios'), 'Sidebar deve exibir o link para /usuarios');
+});
