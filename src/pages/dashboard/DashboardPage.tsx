@@ -51,6 +51,47 @@ interface DashboardData {
   ultimasVendas: Pedido[]
 }
 
+const NOMES_MESES = [
+  'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
+  'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro',
+]
+
+function getHojeLocalStr(): string {
+  const hoje = new Date()
+  return `${hoje.getFullYear()}-${String(hoje.getMonth() + 1).padStart(2, '0')}-${String(hoje.getDate()).padStart(2, '0')}`
+}
+
+function getMesAtualStr(): string {
+  const hoje = new Date()
+  return `${hoje.getFullYear()}-${String(hoje.getMonth() + 1).padStart(2, '0')}`
+}
+
+function gerarUltimosMeses(quantidade = 12): string[] {
+  const hoje = new Date()
+  const lista: string[] = []
+  for (let i = 0; i < quantidade; i++) {
+    const d = new Date(hoje.getFullYear(), hoje.getMonth() - i, 1)
+    lista.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`)
+  }
+  return lista
+}
+
+function formatMesLabel(ym: string, mesAtual: string): string {
+  const [ano, mes] = ym.split('-')
+  const nomeMes = NOMES_MESES[parseInt(mes, 10) - 1] || mes
+  return ym === mesAtual ? `${nomeMes} / ${ano} (Atual)` : `${nomeMes} / ${ano}`
+}
+
+function formatMesExtenso(ym: string): string {
+  const [ano, mes] = ym.split('-')
+  const nomeMes = NOMES_MESES[parseInt(mes, 10) - 1] || mes
+  return `${nomeMes} de ${ano}`
+}
+
+function getPedidoDataRef(p: Pedido): string {
+  return p.data_venda || (p.created_at ? p.created_at.split('T')[0] : '')
+}
+
 export default function DashboardPage() {
   const { profile } = useAuthStore()
   const navigate = useNavigate()
@@ -60,120 +101,21 @@ export default function DashboardPage() {
   const [termoBuscaRanking, setTermoBuscaRanking] = useState('')
   const [viewMode, setViewMode] = useState<'diario' | 'mensal'>('diario')
 
-  const [data, setData] = useState<DashboardData>({
-    vendasHoje: 0,
-    faturamentoHoje: 0,
-    lucroHoje: 0,
-    ticketMedioHoje: 0,
-    vendasMes: 0,
-    faturamentoMes: 0,
-    lucroMes: 0,
-    ticketMedioMes: 0,
-    dadosGraficoDias: [],
-    topProdutos: [],
-    todosProdutos: [],
-    ultimasVendas: [],
-  })
+  const mesAtualStr = getMesAtualStr()
+  const [mesSelecionado, setMesSelecionado] = useState<string>(mesAtualStr)
+  const [pedidosRaw, setPedidosRaw] = useState<Pedido[]>([])
 
   const fetchDashboard = useCallback(async () => {
     setLoading(true)
     try {
-      const hoje = new Date()
-      const hojeStr = hoje.toISOString().split('T')[0]
-      const inicioMes = new Date(hoje.getFullYear(), hoje.getMonth(), 1).toISOString().split('T')[0]
-
-      // Busca todos os pedidos do mês atual com clientes e produtos relacionados
-      const { data: pedidosMes } = await supabase
+      // Busca pedidos válidos com clientes e produtos relacionados
+      const { data: pedidos } = await supabase
         .from('pedidos')
         .select('*, cliente:clientes(nome), itens:pedido_itens(*, produto:produtos(id, nome, codigo, categoria))')
-        .gte('created_at', `${inicioMes}T00:00:00`)
+        .neq('status', 'CANCELADO')
         .order('created_at', { ascending: false })
 
-      const lista = (pedidosMes as Pedido[]) || []
-
-      // Filtra vendas de hoje
-      const vendasHojeList = lista.filter((p) => {
-        const pDate = p.created_at ? p.created_at.split('T')[0] : ''
-        return pDate === hojeStr
-      })
-
-      const fatHoje = vendasHojeList.reduce((acc, p) => acc + Number(p.total || 0), 0)
-      const lucroHoje = vendasHojeList.reduce((acc, p) => acc + Number(p.lucro_bruto || 0), 0)
-
-      const fatMes = lista.reduce((acc, p) => acc + Number(p.total || 0), 0)
-      const lucroMes = lista.reduce((acc, p) => acc + Number(p.lucro_bruto || 0), 0)
-
-      // Monta gráfico diário do mês
-      const diasMap: Record<number, { total: number; qtd: number }> = {}
-      const diasNoMes = new Date(hoje.getFullYear(), hoje.getMonth() + 1, 0).getDate()
-      for (let d = 1; d <= diasNoMes; d++) {
-        diasMap[d] = { total: 0, qtd: 0 }
-      }
-
-      lista.forEach((p) => {
-        if (p.created_at) {
-          const diaNum = new Date(p.created_at).getDate()
-          if (diasMap[diaNum]) {
-            diasMap[diaNum].total += Number(p.total || 0)
-            diasMap[diaNum].qtd += 1
-          }
-        }
-      })
-
-      const dadosGrafico = Object.entries(diasMap)
-        .filter(([dia]) => Number(dia) <= hoje.getDate())
-        .map(([dia, val]) => ({
-          dia: `Dia ${dia}`,
-          total: val.total,
-          qtd: val.qtd,
-        }))
-
-      // Agrupa produtos mais vendidos usando catálogo relacionado
-      const produtosMap: Record<string, { qtd: number; total: number; produto_id?: string; codigo?: string }> = {}
-      lista.forEach((p) => {
-        p.itens?.forEach((it) => {
-          const nome = it.produto?.nome || it.descricao || 'Item avulso'
-          if (!produtosMap[nome]) {
-            produtosMap[nome] = {
-              qtd: 0,
-              total: 0,
-              produto_id: it.produto_id || it.produto?.id,
-              codigo: it.produto?.codigo,
-            }
-          }
-          produtosMap[nome].qtd += Number(it.quantidade || 0)
-          produtosMap[nome].total += Number(it.total_item || 0)
-        })
-      })
-
-      const todosProdutos = Object.entries(produtosMap)
-        .map(([nome, val]) => ({
-          nome,
-          qtd: val.qtd,
-          total: val.total,
-          produto_id: val.produto_id,
-          codigo: val.codigo,
-        }))
-        .sort((a, b) => b.total - a.total)
-
-      const topProdutos = todosProdutos.slice(0, 5)
-
-      setData({
-        vendasHoje: vendasHojeList.length,
-        faturamentoHoje: fatHoje,
-        lucroHoje: lucroHoje,
-        ticketMedioHoje: vendasHojeList.length > 0 ? fatHoje / vendasHojeList.length : 0,
-
-        vendasMes: lista.length,
-        faturamentoMes: fatMes,
-        lucroMes: lucroMes,
-        ticketMedioMes: lista.length > 0 ? fatMes / lista.length : 0,
-
-        dadosGraficoDias: dadosGrafico,
-        topProdutos: topProdutos,
-        todosProdutos: todosProdutos,
-        ultimasVendas: lista.slice(0, 6),
-      })
+      setPedidosRaw((pedidos as Pedido[]) || [])
     } catch (err) {
       console.error('[Dashboard] Erro ao carregar dados:', err)
     } finally {
@@ -184,6 +126,116 @@ export default function DashboardPage() {
   useEffect(() => {
     fetchDashboard()
   }, [fetchDashboard])
+
+  // Lista de meses disponíveis (últimos 12 meses + quaisquer meses que tenham pedidos)
+  const mesesDisponiveis = useMemo(() => {
+    const set = new Set<string>(gerarUltimosMeses(12))
+    pedidosRaw.forEach((p) => {
+      const ref = getPedidoDataRef(p)
+      if (ref && ref.length >= 7) {
+        set.add(ref.slice(0, 7))
+      }
+    })
+    return Array.from(set).sort().reverse()
+  }, [pedidosRaw])
+
+  // Consolida métricas diárias e do mês selecionado instantaneamente
+  const data = useMemo<DashboardData>(() => {
+    const hoje = new Date()
+    const hojeStr = getHojeLocalStr()
+    const [anoSelStr, mesSelStr] = mesSelecionado.split('-')
+    const anoSel = parseInt(anoSelStr, 10)
+    const mesSel = parseInt(mesSelStr, 10)
+    const isMesAtual = mesSelecionado === mesAtualStr
+
+    // Filtra vendas de hoje (para visão Diária)
+    const vendasHojeList = pedidosRaw.filter((p) => getPedidoDataRef(p) === hojeStr)
+
+    // Filtra vendas do mês selecionado (para visão Mensal, gráfico e ranking)
+    const listaMes = pedidosRaw.filter((p) => getPedidoDataRef(p).startsWith(mesSelecionado))
+
+    const fatHoje = vendasHojeList.reduce((acc, p) => acc + Number(p.total || 0), 0)
+    const lucroHoje = vendasHojeList.reduce((acc, p) => acc + Number(p.lucro_bruto || 0), 0)
+
+    const fatMes = listaMes.reduce((acc, p) => acc + Number(p.total || 0), 0)
+    const lucroMes = listaMes.reduce((acc, p) => acc + Number(p.lucro_bruto || 0), 0)
+
+    // Monta gráfico diário do mês selecionado
+    const diasMap: Record<number, { total: number; qtd: number }> = {}
+    const diasNoMes = new Date(anoSel, mesSel, 0).getDate()
+    for (let d = 1; d <= diasNoMes; d++) {
+      diasMap[d] = { total: 0, qtd: 0 }
+    }
+
+    listaMes.forEach((p) => {
+      const ref = getPedidoDataRef(p)
+      if (ref && ref.length >= 10) {
+        const diaNum = parseInt(ref.slice(8, 10), 10)
+        if (diasMap[diaNum]) {
+          diasMap[diaNum].total += Number(p.total || 0)
+          diasMap[diaNum].qtd += 1
+        }
+      }
+    })
+
+    const limiteDia = isMesAtual ? hoje.getDate() : diasNoMes
+    const dadosGrafico = Object.entries(diasMap)
+      .filter(([dia]) => Number(dia) <= limiteDia)
+      .map(([dia, val]) => ({
+        dia: `Dia ${dia}`,
+        total: val.total,
+        qtd: val.qtd,
+      }))
+
+    // Agrupa produtos mais vendidos no mês selecionado
+    const produtosMap: Record<string, { qtd: number; total: number; produto_id?: string; codigo?: string }> = {}
+    listaMes.forEach((p) => {
+      p.itens?.forEach((it) => {
+        const nome = it.produto?.nome || it.descricao || 'Item avulso'
+        if (!produtosMap[nome]) {
+          produtosMap[nome] = {
+            qtd: 0,
+            total: 0,
+            produto_id: it.produto_id || it.produto?.id,
+            codigo: it.produto?.codigo,
+          }
+        }
+        produtosMap[nome].qtd += Number(it.quantidade || 0)
+        produtosMap[nome].total += Number(it.total_item || 0)
+      })
+    })
+
+    const todosProdutos = Object.entries(produtosMap)
+      .map(([nome, val]) => ({
+        nome,
+        qtd: val.qtd,
+        total: val.total,
+        produto_id: val.produto_id,
+        codigo: val.codigo,
+      }))
+      .sort((a, b) => b.total - a.total)
+
+    const topProdutos = todosProdutos.slice(0, 5)
+
+    return {
+      vendasHoje: vendasHojeList.length,
+      faturamentoHoje: fatHoje,
+      lucroHoje: lucroHoje,
+      ticketMedioHoje: vendasHojeList.length > 0 ? fatHoje / vendasHojeList.length : 0,
+
+      vendasMes: listaMes.length,
+      faturamentoMes: fatMes,
+      lucroMes: lucroMes,
+      ticketMedioMes: listaMes.length > 0 ? fatMes / listaMes.length : 0,
+
+      dadosGraficoDias: dadosGrafico,
+      topProdutos: topProdutos,
+      todosProdutos: todosProdutos,
+      ultimasVendas: listaMes.slice(0, 6),
+    }
+  }, [pedidosRaw, mesSelecionado, mesAtualStr])
+
+  const mesExtenso = formatMesExtenso(mesSelecionado)
 
   const produtosFiltrados = useMemo(() => {
     if (!termoBuscaRanking.trim()) return data.todosProdutos
@@ -220,14 +272,14 @@ export default function DashboardPage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          {/* Seletor Diário / Mensal */}
-          <div className="bg-muted p-1 rounded-lg flex items-center text-xs font-medium">
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Seletor Diário / Mensal com Escolha do Mês */}
+          <div className="bg-muted p-1 rounded-lg flex flex-wrap items-center gap-1 text-xs font-medium">
             <button
               onClick={() => setViewMode('diario')}
               className={cn(
                 'px-3 py-1.5 rounded-md transition-colors',
-                viewMode === 'diario' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground'
+                viewMode === 'diario' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
               )}
             >
               ☀️ Hoje (Diário)
@@ -236,11 +288,26 @@ export default function DashboardPage() {
               onClick={() => setViewMode('mensal')}
               className={cn(
                 'px-3 py-1.5 rounded-md transition-colors',
-                viewMode === 'mensal' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground'
+                viewMode === 'mensal' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
               )}
             >
-              📅 Este Mês (Mensal)
+              📅 {mesSelecionado === mesAtualStr ? 'Este Mês (Mensal)' : 'Mensal'}
             </button>
+
+            {viewMode === 'mensal' && (
+              <select
+                aria-label="Escolher mês"
+                value={mesSelecionado}
+                onChange={(e) => setMesSelecionado(e.target.value)}
+                className="h-7 rounded-md border border-orange-300 dark:border-orange-800 bg-background px-2.5 text-xs font-semibold text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 cursor-pointer"
+              >
+                {mesesDisponiveis.map((m) => (
+                  <option key={m} value={m}>
+                    {formatMesLabel(m, mesAtualStr)}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
 
           <Button variant="outline" size="icon" onClick={fetchDashboard} title="Atualizar">
@@ -273,7 +340,7 @@ export default function DashboardPage() {
               {formatCurrency(viewMode === 'diario' ? data.faturamentoHoje : data.faturamentoMes)}
             </div>
             <p className="text-xs text-orange-600 dark:text-orange-400 mt-1 font-semibold">
-              {viewMode === 'diario' ? 'Receita gerada no dia atual' : 'Acumulado no mês corrente'}
+              {viewMode === 'diario' ? 'Receita gerada no dia atual' : `Acumulado em ${mesExtenso}`}
             </p>
           </CardContent>
         </Card>
@@ -334,8 +401,8 @@ export default function DashboardPage() {
         <Card className="lg:col-span-2">
           <CardHeader className="flex flex-row items-center justify-between pb-2">
             <div>
-              <CardTitle className="text-base font-semibold">Evolução de Vendas no Mês</CardTitle>
-              <p className="text-xs text-muted-foreground">Faturamento dia a dia no mês atual</p>
+              <CardTitle className="text-base font-semibold">Evolução de Vendas — {mesExtenso}</CardTitle>
+              <p className="text-xs text-muted-foreground">Faturamento dia a dia em {mesExtenso}</p>
             </div>
             <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-orange-100 text-orange-800 dark:bg-orange-950 dark:text-orange-300 border border-orange-200 dark:border-orange-800">
               Total Mês: {formatCurrency(data.faturamentoMes)}
@@ -390,7 +457,7 @@ export default function DashboardPage() {
                 </button>
               )}
             </div>
-            <p className="text-xs text-muted-foreground">Itens com maior faturamento no mês</p>
+            <p className="text-xs text-muted-foreground">Itens com maior faturamento em {mesExtenso}</p>
           </CardHeader>
           <CardContent className="flex-1 flex flex-col justify-between">
             {data.topProdutos.length > 0 ? (
@@ -452,7 +519,7 @@ export default function DashboardPage() {
         <CardHeader className="flex flex-row items-center justify-between pb-2">
           <div>
             <CardTitle className="text-base font-semibold">Últimas Vendas Realizadas</CardTitle>
-            <p className="text-xs text-muted-foreground">Acompanhamento das transações recentes</p>
+            <p className="text-xs text-muted-foreground">Transações registradas em {mesExtenso}</p>
           </div>
           <a
             href="/vendas"
@@ -487,7 +554,7 @@ export default function DashboardPage() {
                       <td className="py-2.5 font-mono text-xs font-semibold text-orange-600 dark:text-orange-400">
                         {p.numero}
                         <span className="text-[11px] text-muted-foreground block font-sans font-normal">
-                          {formatDate(p.created_at)}
+                          {formatDate(p.data_venda || p.created_at)}
                         </span>
                       </td>
                       <td className="py-2.5 font-medium">{p.cliente?.nome || 'Consumidor Final'}</td>
@@ -501,8 +568,15 @@ export default function DashboardPage() {
                         +{formatCurrency(p.lucro_bruto || 0)}
                       </td>
                       <td className="py-2.5 text-center">
-                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
-                          {p.status_pagamento || 'Pago'}
+                        <span
+                          className={cn(
+                            'inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold',
+                            p.status_pagamento === 'PENDENTE'
+                              ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                              : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                          )}
+                        >
+                          {p.status_pagamento === 'PENDENTE' ? 'Pendente' : 'Pago'}
                         </span>
                       </td>
                     </tr>
@@ -536,7 +610,7 @@ export default function DashboardPage() {
                     </span>
                   </h2>
                   <p className="text-xs text-muted-foreground">
-                    Desempenho detalhado de cada produto vendido no mês atual
+                    Desempenho detalhado de cada produto vendido em {mesExtenso}
                   </p>
                 </div>
               </div>
